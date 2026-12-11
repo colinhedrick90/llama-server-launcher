@@ -24,6 +24,9 @@ DEFAULT_PROFILE = {
     "models_preset": "",
     "models_max": 4,
     "models_autoload": True,
+    # Router only: MiB of device memory to keep free; the router unloads the
+    # least recently used models until a new one fits. Blank = disabled.
+    "models_memory_margin": "",
     "device": "Vulkan0",
     "gpu_layers": "all",
     "fit": "on",
@@ -391,6 +394,13 @@ def validate_profile(profile: dict) -> list[str]:
                 raise ValueError
         except (TypeError, ValueError):
             errors.append("Maximum loaded models must be zero or a positive integer.")
+        margin = str(profile.get("models_memory_margin", "")).strip()
+        if margin:
+            try:
+                if int(margin) < 0:
+                    raise ValueError
+            except (TypeError, ValueError):
+                errors.append("Memory margin must be blank or a whole number of MiB (0 or more).")
     else:
         if not str(profile.get("model", "")).strip():
             errors.append("Select a GGUF model.")
@@ -448,6 +458,21 @@ def validate_profile(profile: dict) -> list[str]:
     return errors
 
 
+def load_mode_for(mlock: bool, no_mmap: bool) -> str:
+    """Map the mlock / No mmap checkboxes to --load-mode ("" = server default).
+
+    llama.cpp removed --mlock and --no-mmap in Dec 2026; --load-mode has been
+    accepted since well before that, so it works on old and new builds.
+    """
+    if mlock and no_mmap:
+        return "mlock"
+    if mlock:
+        return "mmap+mlock"
+    if no_mmap:
+        return "none"
+    return ""
+
+
 def build_server_command(server_path: str, profile: dict) -> list[str]:
     command = [server_path]
     if profile.get("mode", "single") == "router":
@@ -459,6 +484,11 @@ def build_server_command(server_path: str, profile: dict) -> list[str]:
         command.append(
             "--models-autoload" if profile.get("models_autoload", True) else "--no-models-autoload"
         )
+        # Newer llama.cpp only (Dec 2026). 0 means disabled, so blank and 0 are
+        # both omitted and older builds without the flag keep starting.
+        margin = str(profile.get("models_memory_margin", "")).strip()
+        if margin and margin != "0":
+            command.extend(["--models-memory-margin", margin])
     else:
         command.extend(
             [
@@ -476,13 +506,15 @@ def build_server_command(server_path: str, profile: dict) -> list[str]:
                 str(profile["parallel"]),
             ]
         )
-    command.extend(
-        [
-            "--flash-attn",
-            str(profile.get("flash_attn", "auto")).strip().lower(),
-            "--jinja" if profile.get("jinja", True) else "--no-jinja",
-        ]
-    )
+    # Only send these when they differ from llama-server's own defaults
+    # (flash-attn auto, jinja on). In router mode a launcher-level flag
+    # overrides every preset section, so sending the default would silently
+    # replace e.g. a preset's "flash-attn = on".
+    flash_attn = str(profile.get("flash_attn", "auto")).strip().lower()
+    if flash_attn != "auto":
+        command.extend(["--flash-attn", flash_attn])
+    if not profile.get("jinja", True):
+        command.append("--no-jinja")
     threads = str(profile.get("threads", "")).strip()
     if threads:
         command.extend(["--threads", threads])
@@ -500,10 +532,9 @@ def build_server_command(server_path: str, profile: dict) -> list[str]:
         n_cpu_moe = str(profile.get("n_cpu_moe", "")).strip()
         if n_cpu_moe:
             command.extend(["--n-cpu-moe", n_cpu_moe])
-    if profile.get("mlock"):
-        command.append("--mlock")
-    if profile.get("no_mmap"):
-        command.append("--no-mmap")
+    load_mode = load_mode_for(bool(profile.get("mlock")), bool(profile.get("no_mmap")))
+    if load_mode:
+        command.extend(["--load-mode", load_mode])
     sleep_idle_seconds = str(profile.get("sleep_idle_seconds", "")).strip()
     if sleep_idle_seconds:
         command.extend(["--sleep-idle-seconds", sleep_idle_seconds])

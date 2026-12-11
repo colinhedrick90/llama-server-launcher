@@ -49,6 +49,7 @@ from launcher_core import (
     unload_router_model,
     validate_profile,
 )
+import launcher_theme as theme
 
 
 # "monospace" is a fontconfig alias; Windows Tk has no such family and silently
@@ -81,7 +82,8 @@ class _Tooltip:
             self.tip,
             text=self.text,
             justify="left",
-            background="#ffffe0",
+            background=theme.BG_RAISED,
+            foreground=theme.FG,
             relief="solid",
             borderwidth=1,
             wraplength=340,
@@ -98,6 +100,7 @@ class _Tooltip:
 class LauncherApp:
     def __init__(self, root: tk.Tk):
         self.root = root
+        theme.apply_dark_theme(root)  # before any widget, so Tk defaults apply
         self.root.title("Llama Server Launcher")
         self.root.geometry("960x800")
         self.root.minsize(800, 700)
@@ -119,6 +122,7 @@ class LauncherApp:
         self.models_preset = tk.StringVar()
         self.models_max = tk.StringVar()
         self.models_autoload = tk.BooleanVar()
+        self.models_memory_margin = tk.StringVar()
         self.device = tk.StringVar()
         self.gpu_layers = tk.StringVar()
         self.fit = tk.StringVar()
@@ -385,6 +389,24 @@ class LauncherApp:
         max_entry.grid(row=2, column=1, sticky="w", padx=6, pady=3)
         autoload = ttk.Checkbutton(router, text="Automatically load requested models", variable=self.models_autoload)
         autoload.grid(row=2, column=2, sticky="w", pady=3)
+        margin_label = ttk.Label(router, text="Memory margin (MiB)")
+        margin_label.grid(row=3, column=0, sticky="w", pady=3)
+        margin_entry = ttk.Entry(router, textvariable=self.models_memory_margin, width=12)
+        margin_entry.grid(row=3, column=1, sticky="w", padx=6, pady=3)
+        margin_hint = ttk.Label(
+            router, text="blank = off; unloads idle models to keep this much VRAM free",
+            style="Hint.TLabel",
+        )
+        margin_hint.grid(row=3, column=2, sticky="w", pady=3)
+        margin_tip = (
+            "--models-memory-margin: MiB of device memory the router keeps free. "
+            "Before loading a model it unloads the least recently used ones until "
+            "the new model fits, so two large models are never stacked into "
+            "system RAM. Needs llama.cpp from Dec 2026 or later; leave blank on "
+            "older builds."
+        )
+        for widget in (margin_label, margin_entry, margin_hint):
+            _Tooltip(widget, margin_tip)
         for widget in (
             router_dir_label,
             router_dir_entry,
@@ -395,6 +417,9 @@ class LauncherApp:
             max_label,
             max_entry,
             autoload,
+            margin_label,
+            margin_entry,
+            margin_hint,
         ):
             self._track(self.router_mode_widgets, widget)
 
@@ -591,7 +616,7 @@ class LauncherApp:
             ),
             wraplength=720,
             justify="left",
-            foreground="gray40",
+            style="Hint.TLabel",
         )
         note.grid(row=2, column=0, columnspan=2, sticky="w", pady=(10, 0))
 
@@ -646,7 +671,7 @@ class LauncherApp:
             ttk.Entry(sampling, textvariable=var, width=10).grid(
                 row=r, column=1, sticky="w", padx=8
             )
-            ttk.Label(sampling, text=rng, foreground="gray50").grid(
+            ttk.Label(sampling, text=rng, style="Hint.TLabel").grid(
                 row=r, column=2, sticky="w"
             )
             _Tooltip(lbl, tip)
@@ -670,7 +695,7 @@ class LauncherApp:
         ttk.Button(btns, text="Save", command=self.save_fim_settings).pack(
             side="left", padx=6
         )
-        ttk.Label(btns, textvariable=self.fim_settings_status, foreground="gray40").pack(
+        ttk.Label(btns, textvariable=self.fim_settings_status, style="Hint.TLabel").pack(
             side="right", padx=8
         )
 
@@ -949,6 +974,7 @@ class LauncherApp:
             "models_preset": self.models_preset.get(),
             "models_max": self.models_max.get(),
             "models_autoload": self.models_autoload.get(),
+            "models_memory_margin": self.models_memory_margin.get(),
             "device": self.device.get(),
             "gpu_layers": self.gpu_layers.get(),
             "fit": self.fit.get(),
@@ -979,6 +1005,7 @@ class LauncherApp:
         self.models_preset.set(str(profile.get("models_preset", "")))
         self.models_max.set(str(profile.get("models_max", 4)))
         self.models_autoload.set(bool(profile.get("models_autoload", True)))
+        self.models_memory_margin.set(str(profile.get("models_memory_margin", "")))
         self.device.set(str(profile["device"]))
         self.gpu_layers.set(str(profile["gpu_layers"]))
         self.fit.set(str(profile["fit"]))

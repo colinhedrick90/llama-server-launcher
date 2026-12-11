@@ -71,7 +71,13 @@ Secrets are never written to profiles by the launcher itself:
   context size, and parallel slots.
 - **router** starts `llama-server` without `--model`, serves GGUF files from a
   models directory, and configures an optional preset, maximum simultaneously
-  loaded models, and automatic model loading.
+  loaded models, automatic model loading, and a memory margin.
+
+**Memory margin (MiB)** maps to `--models-memory-margin N`: before loading a
+model, the router unloads the least recently used ones until the new model fits
+with N MiB of device memory to spare, so two large models are never stacked
+into system RAM. It needs a llama.cpp build from December 2026 or later; leave
+it blank (the default) on older builds, which reject the flag.
 
 Single-model controls are disabled while editing a router profile and vice
 versa. Flash attention, Jinja, idle sleep, alias, host, port, and additional
@@ -82,10 +88,16 @@ fit remain single-model controls; use a router preset for per-model values.
 
 Profiles expose first-class controls for common server flags:
 
-- **Flash attention** — `--flash-attn auto|on|off`.
-- **Jinja** — `--jinja` / `--no-jinja`.
+- **Flash attention** — `--flash-attn on|off`; `auto` (the server default)
+  sends nothing.
+- **Jinja** — unchecked sends `--no-jinja`; checked (the server default) sends
+  nothing.
 - **Sleep idle** — when set, `--sleep-idle-seconds N`; blank omits the flag.
 - **Alias** — when set, `--alias NAME`.
+
+In router mode, any flag the launcher sends applies to every model and
+overrides the same key in the preset. Leaving flash attention on `auto` and
+Jinja checked therefore lets each preset section choose for itself.
 
 These apply to both modes and are omitted when left blank/unchecked:
 
@@ -97,8 +109,9 @@ These apply to both modes and are omitted when left blank/unchecked:
   CPU. Takes precedence over CPU MoE layers when both are set.
 - **CPU MoE layers** — `--n-cpu-moe N`, keeping MoE weights of the first N
   layers on the CPU to fit large MoE models in limited VRAM.
-- **mlock** — `--mlock`, keeping the model resident in RAM.
-- **No mmap** — `--no-mmap`, disabling memory-mapping (slower load).
+- **mlock** / **No mmap** — sent as `--load-mode` (`mmap+mlock`, `none`, or
+  `mlock` when both are ticked). llama.cpp removed the old `--mlock` /
+  `--no-mmap` flags in December 2026; `--load-mode` works on older builds too.
 
 Additional arguments cover new or uncommon flags. Enter them one line at a
 time; non-empty lines are parsed in order and appended after the profile
@@ -271,6 +284,7 @@ Layout:
 - `launcher_core.py` — settings, discovery, validation, command construction,
   process control, platform-specific helpers. No Tk imports; unit tested.
 - `launcher_app.py` — Tkinter UI.
+- `launcher_theme.py` — the fixed dark blue / dark gray colour scheme.
 - `main.py` — entry point.
 - `tests/` — standard-library unit tests for the core.
 - `tools/` — icon generator and real-server verification scripts.

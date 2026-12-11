@@ -208,7 +208,6 @@ Available devices:
                 "1",
                 "--flash-attn",
                 "on",
-                "--jinja",
                 "--sleep-idle-seconds",
                 "300",
                 "--alias",
@@ -239,6 +238,12 @@ Available devices:
             "--n-cpu-moe",
             "--mlock",
             "--no-mmap",
+            "--load-mode",
+            # Server defaults (auto / jinja on) are left implicit so a router
+            # preset's own value is not overridden by the launcher.
+            "--flash-attn",
+            "--jinja",
+            "--no-jinja",
         ):
             self.assertNotIn(flag, command)
 
@@ -266,8 +271,36 @@ Available devices:
         self.assertEqual(["--batch-size", "1024"], command[command.index("--batch-size"):command.index("--batch-size") + 2])
         self.assertEqual(["--ubatch-size", "256"], command[command.index("--ubatch-size"):command.index("--ubatch-size") + 2])
         self.assertEqual(["--n-cpu-moe", "12"], command[command.index("--n-cpu-moe"):command.index("--n-cpu-moe") + 2])
-        self.assertIn("--mlock", command)
-        self.assertIn("--no-mmap", command)
+        self.assertEqual(["--load-mode", "mlock"], command[command.index("--load-mode"):command.index("--load-mode") + 2])
+
+    def test_mlock_and_mmap_checkboxes_map_to_load_mode(self):
+        # llama.cpp removed --mlock / --no-mmap (Dec 2026) in favour of
+        # --load-mode, which every supported build already accepts.
+        cases = {
+            (False, False): None,
+            (True, False): "mmap+mlock",
+            (False, True): "none",
+            (True, True): "mlock",
+        }
+        for (mlock, no_mmap), expected in cases.items():
+            profile = {**DEFAULT_PROFILE, "model": r"C:\models\m.gguf", "mlock": mlock, "no_mmap": no_mmap}
+            command = build_server_command(r"C:\tools\llama-server.exe", profile)
+            with self.subTest(mlock=mlock, no_mmap=no_mmap):
+                self.assertNotIn("--mlock", command)
+                self.assertNotIn("--no-mmap", command)
+                if expected is None:
+                    self.assertNotIn("--load-mode", command)
+                else:
+                    self.assertEqual(expected, command[command.index("--load-mode") + 1])
+
+    def test_flash_attn_and_jinja_only_emitted_when_not_server_default(self):
+        base = {**DEFAULT_PROFILE, "model": r"C:\models\m.gguf"}
+        off = build_server_command("srv", {**base, "flash_attn": "off", "jinja": False})
+        self.assertEqual(["--flash-attn", "off"], off[off.index("--flash-attn"):off.index("--flash-attn") + 2])
+        self.assertIn("--no-jinja", off)
+        default = build_server_command("srv", {**base, "flash_attn": "AUTO", "jinja": True})
+        self.assertNotIn("--flash-attn", default)
+        self.assertNotIn("--jinja", default)
 
     def test_cpu_moe_all_takes_precedence_over_n_cpu_moe(self):
         profile = dict(DEFAULT_PROFILE)
@@ -342,8 +375,6 @@ Available devices:
                 "--models-max",
                 "2",
                 "--no-models-autoload",
-                "--flash-attn",
-                "auto",
                 "--no-jinja",
                 "--host",
                 "127.0.0.1",
@@ -378,6 +409,36 @@ Available devices:
         self.assertIn("--models-autoload", command)
         self.assertNotIn("--models-preset", command)
         self.assertEqual("0", command[command.index("--models-max") + 1])
+        self.assertNotIn("--models-memory-margin", command)
+
+    def test_router_memory_margin_emitted_only_when_set(self):
+        base = {**DEFAULT_PROFILE, "mode": "router", "models_dir": r"C:\localai"}
+        command = build_server_command("srv", {**base, "models_memory_margin": " 2048 "})
+        self.assertEqual(
+            ["--models-memory-margin", "2048"],
+            command[command.index("--models-memory-margin"):command.index("--models-memory-margin") + 2],
+        )
+        # Blank and 0 both mean "disabled" - omit so older builds without the
+        # flag still start.
+        for value in ("", "0"):
+            with self.subTest(value=value):
+                self.assertNotIn(
+                    "--models-memory-margin",
+                    build_server_command("srv", {**base, "models_memory_margin": value}),
+                )
+        # Single-model mode never sends a router-only flag.
+        single = {**DEFAULT_PROFILE, "model": r"C:\models\m.gguf", "models_memory_margin": "2048"}
+        self.assertNotIn("--models-memory-margin", build_server_command("srv", single))
+
+    def test_router_validation_rejects_bad_memory_margin(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = {**DEFAULT_PROFILE, "mode": "router", "models_dir": temp}
+            self.assertEqual([], validate_profile({**base, "models_memory_margin": ""}))
+            self.assertEqual([], validate_profile({**base, "models_memory_margin": "4096"}))
+            for bad in ("-1", "lots", "1.5"):
+                with self.subTest(bad=bad):
+                    errors = validate_profile({**base, "models_memory_margin": bad})
+                    self.assertTrue(any("memory margin" in e.lower() for e in errors), errors)
 
     def test_validation_rejects_missing_model_and_invalid_port(self):
         profile = dict(DEFAULT_PROFILE)

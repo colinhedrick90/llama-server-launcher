@@ -63,5 +63,14 @@ class FileDialogFilterTests(unittest.TestCase):
         self.assertEqual([], bad)
 
 
+class ThemeColourTests(unittest.TestCase):
+    def test_no_hardcoded_light_theme_colours(self):
+        """Colours live in launcher_theme; a stray light colour shows up as a
+        bright patch on the dark UI."""
+        source = APP_SOURCE.read_text(encoding="utf-8")
+        for needle in ('foreground="gray', "foreground='gray", "#ffffe0", 'background="white"'):
+            self.assertNotIn(needle, source)
+
+
 if __name__ == "__main__":
     unittest.main()
