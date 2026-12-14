@@ -1462,7 +1462,7 @@ class LauncherApp:
             return
         if not self.SYNC_SCRIPT.is_file():
             return
-        python = shutil.which("python") or shutil.which("py")
+        python = shutil.which("python") or shutil.which("python3") or shutil.which("py")
         if not python:
             self._append_log("[launcher] opencode sync skipped: no python on PATH")
             return
