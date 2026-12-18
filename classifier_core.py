@@ -999,14 +999,28 @@ def _start_prism(cfg: dict, log_callback) -> str:
     probe_host = _probe_host(cfg.get("host"))
     shell_cmd = build_prism_shell_command(cfg)
 
+    pid_probe = (
+        f"python3 -c 'import os; "
+        f"pids=[p for p in os.listdir(\"/proc\") if p.isdigit()]; "
+        f"hits=[int(p) for p in pids if os.path.exists(f\"/proc/{{p}}/cmdline\") and "
+        f"\"startlux_prism.server\" in open(f\"/proc/{{p}}/cmdline\",\"rb\").read().decode(\"utf-8\",\"ignore\") and "
+        f"\"--port\\x00{port}\" in open(f\"/proc/{{p}}/cmdline\",\"rb\").read().decode(\"utf-8\",\"ignore\")]; "
+        f"print(max(hits) if hits else \"\")'"
+    )
+
     if backend == "prism-wsl":
         prism_dir = _shell_path(_cfg_str(cfg, "prism_dir") or "~/src/StartLux-Prism")
-        script = "\n".join([
-            f"mkdir -p {PRISM_WSL_CACHE_DIR}",
-            f"cd {prism_dir} || exit 1",
-            f"nohup {shell_cmd} >> {PRISM_WSL_CACHE_DIR}/{PRISM_LOG_NAME} 2>&1 < /dev/null &",
-            f"echo $! > {PRISM_WSL_CACHE_DIR}/{PRISM_PIDFILE_NAME}",
-        ])
+        prism_venv = _shell_path(_cfg_str(cfg, "prism_venv") or "~/src/StartLux-Prism/.venv")
+        log_ref = f"{PRISM_WSL_CACHE_DIR}/{PRISM_LOG_NAME}"
+        pid_ref = f"{PRISM_WSL_CACHE_DIR}/{PRISM_PIDFILE_NAME}"
+        script = (
+            f"mkdir -p {PRISM_WSL_CACHE_DIR} && "
+            f"cd {prism_dir} || exit 1; "
+            f"[ -f {prism_venv}/bin/activate ] && . {prism_venv}/bin/activate; "
+            f"[ -f scripts/cuda_env.sh ] && . scripts/cuda_env.sh; "
+            f"setsid nohup {shell_cmd} >> {log_ref} 2>&1 < /dev/null & "
+            f"sleep 1; {pid_probe} > {pid_ref}"
+        )
         try:
             result = _wsl_bash(distro, script, timeout=30)
         except (OSError, subprocess.SubprocessError) as exc:
@@ -1017,11 +1031,14 @@ def _start_prism(cfg: dict, log_callback) -> str:
         log_path = cache / PRISM_LOG_NAME
         pidfile = cache / PRISM_PIDFILE_NAME
         prism_dir = str(Path(_cfg_str(cfg, "prism_dir") or "~/src/StartLux-Prism").expanduser())
-        script = "\n".join([
-            f"cd {shlex.quote(prism_dir)} || exit 1",
-            f"nohup {shell_cmd} >> {shlex.quote(str(log_path))} 2>&1 < /dev/null &",
-            f"echo $! > {shlex.quote(str(pidfile))}",
-        ])
+        prism_venv = str(Path(_cfg_str(cfg, "prism_venv") or "~/src/StartLux-Prism/.venv").expanduser())
+        script = (
+            f"cd {shlex.quote(prism_dir)} || exit 1; "
+            f"[ -f {shlex.quote(prism_venv)}/bin/activate ] && . {shlex.quote(prism_venv)}/bin/activate; "
+            f"[ -f scripts/cuda_env.sh ] && . scripts/cuda_env.sh; "
+            f"setsid nohup {shell_cmd} >> {shlex.quote(str(log_path))} 2>&1 < /dev/null & "
+            f"sleep 1; {pid_probe} > {shlex.quote(str(pidfile))}"
+        )
         try:
             result = subprocess.run(["bash", "-lc", script], capture_output=True, timeout=30,
                                     **({"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if IS_WINDOWS else {}))
@@ -1035,7 +1052,7 @@ def _start_prism(cfg: dict, log_callback) -> str:
         raise RuntimeError(f"Prism classifier failed to start: {stderr or f'exit code {result.returncode}'}")
 
     pid = _read_prism_pid(cfg)
-    deadline = time.monotonic() + 30.0
+    deadline = time.monotonic() + 60.0
     while True:
         if pid and not _pid_alive(pid, distro):
             raise RuntimeError(
@@ -1160,6 +1177,12 @@ def _stop_prism(cfg: dict) -> str:
     else:
         _terminate_pid(pid)
     _remove_prism_pidfile(cfg)
+    port = _cfg_int(cfg, "port", 0)
+    if port:
+        probe_host = _probe_host(cfg.get("host"))
+        close_deadline = time.monotonic() + 3.0
+        while time.monotonic() < close_deadline and _port_is_listening(port, probe_host):
+            time.sleep(0.15)
     return f"Prism classifier stopped (pid {pid})."
 
 
