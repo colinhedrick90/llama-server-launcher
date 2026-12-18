@@ -977,7 +977,7 @@ class TestDiscoverWslClassifierModels(unittest.TestCase):
                            return_value=SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")) as run:
             discover_wsl_classifier_models("Ubuntu")
         self.assertEqual(run.call_args.kwargs.get("creationflags"),
-                         subprocess.CREATE_NO_WINDOW)
+                         getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     def test_wsl_missing_returns_empty(self):
         with mock.patch("subprocess.run", side_effect=FileNotFoundError("no wsl")):

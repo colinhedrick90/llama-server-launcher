@@ -157,7 +157,7 @@ def _pid_alive(pid: int, distro: str = "") -> bool:
             result = subprocess.run(
                 ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
                 capture_output=True, timeout=10,
-                creationflags=subprocess.CREATE_NO_WINDOW)
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             text = result.stdout.decode("utf-8", errors="replace")
             return str(pid) in text and "No tasks" not in text
         except (OSError, subprocess.SubprocessError):
@@ -194,7 +194,7 @@ def _process_cmdline(pid: int, distro: str = "") -> str:
             result = subprocess.run(
                 ["powershell", "-NoProfile", "-Command", query],
                 capture_output=True, timeout=15,
-                creationflags=subprocess.CREATE_NO_WINDOW)
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             return result.stdout.decode("utf-8", errors="replace").strip()
         except (OSError, subprocess.SubprocessError):
             return ""
@@ -212,7 +212,7 @@ def _terminate_pid(pid: int) -> None:
     if IS_WINDOWS:
         subprocess.run(["taskkill", "/PID", str(int(pid)), "/F"],
                        capture_output=True, timeout=10,
-                       creationflags=subprocess.CREATE_NO_WINDOW)
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return
     try:
         os.kill(int(pid), signal.SIGTERM)
@@ -249,7 +249,7 @@ def _spawn_detached(cmd: list, env_extra: dict, log_path: Path) -> subprocess.Po
         kwargs = {"stdin": subprocess.DEVNULL, "stdout": log,
                   "stderr": subprocess.STDOUT, "env": env}
         if IS_WINDOWS:
-            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         else:
             kwargs["start_new_session"] = True
         return subprocess.Popen(cmd, **kwargs)
@@ -339,7 +339,7 @@ def _clear_state() -> None:
 def _wsl_bash(distro: str, script: str, timeout: float = 10) -> subprocess.CompletedProcess:
     kwargs = {"capture_output": True, "timeout": timeout}
     if IS_WINDOWS:
-        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     return subprocess.run(["wsl", "-d", str(distro), "--", "bash", "-lc", script], **kwargs)
 
 
@@ -564,7 +564,7 @@ def discover_wsl_classifier_models(distro: str = "Ubuntu", wsl_root: str = "~/mo
     wrapper = "import base64;exec(base64.b64decode(" + repr(base64.b64encode(script.encode("utf-8")).decode("ascii")) + "))"
     kwargs = {"capture_output": True, "timeout": 5}
     if IS_WINDOWS:
-        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         result = subprocess.run(["wsl", "-d", str(distro), "--", "python3", "-c", wrapper], **kwargs)
     except (OSError, subprocess.SubprocessError):
@@ -1024,7 +1024,7 @@ def _start_prism(cfg: dict, log_callback) -> str:
         ])
         try:
             result = subprocess.run(["bash", "-lc", script], capture_output=True, timeout=30,
-                                    **({"creationflags": subprocess.CREATE_NO_WINDOW} if IS_WINDOWS else {}))
+                                    **({"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if IS_WINDOWS else {}))
         except FileNotFoundError as exc:
             raise RuntimeError("bash is required to start the Prism backend on this system.") from exc
         except subprocess.SubprocessError as exc:
