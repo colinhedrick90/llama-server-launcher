@@ -16,6 +16,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
 
+# Classifier (StartLux-Decision / StartLux-Prism) settings live in classifier_core.
+from classifier_core import default_classifier_settings
+
 
 DEFAULT_PROFILE = {
     "mode": "single",
@@ -743,6 +746,7 @@ class SettingsStore:
             "fim_proxy_workspace": "",
             "selected_profile": "Default",
             "profiles": {"Default": dict(DEFAULT_PROFILE)},
+            "classifier": default_classifier_settings(),
         }
 
     def load(self) -> dict:
@@ -750,6 +754,11 @@ class SettingsStore:
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             settings.update({key: raw[key] for key in settings if key in raw})
+            # Merge classifier defaults under any stored classifier settings so
+            # keys added in newer versions survive upgrades of old settings files.
+            raw_classifier = raw.get("classifier")
+            if isinstance(raw_classifier, dict):
+                settings["classifier"] = {**default_classifier_settings(), **raw_classifier}
             profiles = raw.get("profiles", {})
             settings["profiles"] = {
                 name: {**DEFAULT_PROFILE, **profile}

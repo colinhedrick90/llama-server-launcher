@@ -72,5 +72,42 @@ class ThemeColourTests(unittest.TestCase):
             self.assertNotIn(needle, source)
 
 
+class ClassifierTabWiringTests(unittest.TestCase):
+    """The Classifiers tab must be wired to classifier_core without a display."""
+
+    def test_classifiers_tab_and_classifier_core_are_wired(self):
+        source = APP_SOURCE.read_text(encoding="utf-8")
+        self.assertIn('text="Classifiers"', source)
+        self.assertIn("from classifier_core import", source)
+        for symbol in (
+            "classifier_start",
+            "classifier_stop",
+            "classifier_restart",
+            "classifier_test_probe",
+            "sync_openchamber_classifier",
+            "discover_classifier_models",
+            "discover_wsl_classifier_models",
+            "validate_classifier_config",
+            "refresh_classifier_status",
+            "scan_classifier_models",
+            "stop_on_close",
+        ):
+            self.assertIn(symbol, source)
+
+    def test_classifier_file_dialogs_use_all_files_pattern(self):
+        """Classifier GGUF/exe pickers must reuse ALL_FILES_PATTERN, never '*.*'."""
+        tree = ast.parse(APP_SOURCE.read_text(encoding="utf-8"))
+        checked = 0
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.FunctionDef) or not node.name.startswith("browse_classifier"):
+                continue
+            dumped = ast.dump(node)
+            if "askopenfilename" not in dumped:
+                continue  # directory pickers carry no filetypes
+            checked += 1
+            self.assertIn("ALL_FILES_PATTERN", dumped, node.name)
+        self.assertGreaterEqual(checked, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -9,6 +9,20 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
+from classifier_core import (
+    CLASSIFIER_BACKENDS,
+    classifier_endpoint_url,
+    classifier_restart,
+    classifier_start,
+    classifier_status,
+    classifier_stop,
+    classifier_test_probe,
+    discover_classifier_models,
+    discover_wsl_classifier_models,
+    find_decide_executable,
+    sync_openchamber_classifier,
+    validate_classifier_config,
+)
 from launcher_core import (
     CACHE_TYPES,
     DEFAULT_DOWNLOAD_ROOT,
@@ -190,6 +204,55 @@ class LauncherApp:
         self.fim_pres_pen = tk.StringVar(value="0.0")
         self.fim_repeat_pen = tk.StringVar(value="1.05")
 
+        # Classifier service tab (classifier_core settings live under "classifier")
+        clf = self.settings.get("classifier") or {}
+        self.clf_status = tk.StringVar(value="Stopped")
+        self.clf_endpoint = tk.StringVar(value="-")
+        self.clf_loaded_model = tk.StringVar(value="-")
+        self.clf_mode_kind = tk.StringVar(value="-")
+        self.clf_vision = tk.StringVar(value="-")
+        self.clf_last_test = tk.StringVar(value="-")
+        self.clf_settings_status = tk.StringVar(value="")
+        self.clf_backend_hint = tk.StringVar(value="")
+        self.clf_model_info = tk.StringVar(value="")
+        self.clf_backend = tk.StringVar(value=str(clf.get("backend") or "llamacpp"))
+        self.clf_model_root = tk.StringVar(
+            value=str(clf.get("model_root") or clf.get("prism_model_root") or "")
+        )
+        self.clf_selected_model = tk.StringVar(value=str(clf.get("selected_model") or ""))
+        self.clf_gguf_path = tk.StringVar(value=str(clf.get("gguf_path") or ""))
+        self.clf_config_dir = tk.StringVar(value=str(clf.get("config_dir") or ""))
+        self.clf_mmproj_path = tk.StringVar(value=str(clf.get("mmproj_path") or ""))
+        self.clf_enable_vision = tk.BooleanVar(value=bool(clf.get("enable_vision", False)))
+        self.clf_host = tk.StringVar(value=str(clf.get("host") or "127.0.0.1"))
+        self.clf_port = tk.StringVar(value=str(clf.get("port") or "8092"))
+        self.clf_stop_main_first = tk.BooleanVar(
+            value=bool(clf.get("stop_main_server_first", False))
+        )
+        self.clf_stop_on_close = tk.BooleanVar(value=bool(clf.get("stop_on_close", False)))
+        # llama.cpp backend settings
+        self.clf_backend_port = tk.StringVar(value=str(clf.get("backend_port") or "8093"))
+        self.clf_decide_exe = tk.StringVar(value=str(clf.get("decide_executable") or ""))
+        self.clf_ctx_size = tk.StringVar(value=str(clf.get("ctx_size") or "16384"))
+        self.clf_gpu_layers = tk.StringVar(value=str(clf.get("gpu_layers") or "99"))
+        self.clf_flash_attn = tk.StringVar(value=str(clf.get("flash_attn") or "auto"))
+        self.clf_vk_device = tk.StringVar(value=str(clf.get("vk_device") or ""))
+        self.clf_device = tk.StringVar(value=str(clf.get("device") or ""))
+        self.clf_think_gate = tk.StringVar(value=str(clf.get("think_gate") or "0.6"))
+        self.clf_think_budget = tk.StringVar(value=str(clf.get("think_budget") or "4096"))
+        self.clf_extra_args = tk.StringVar(value=str(clf.get("extra_args") or ""))
+        # prism / prism-wsl backend settings
+        self.clf_wsl_distro = tk.StringVar(value=str(clf.get("wsl_distro") or "Ubuntu"))
+        self.clf_prism_dir = tk.StringVar(value=str(clf.get("prism_dir") or ""))
+        self.clf_prism_venv = tk.StringVar(value=str(clf.get("prism_venv") or ""))
+        self.clf_precision = tk.StringVar(value=str(clf.get("precision") or "w4a8"))
+        self.clf_max_tokens = tk.StringVar(value=str(clf.get("max_tokens") or "2048"))
+        self.clf_prefix_cache = tk.StringVar(value=str(clf.get("prefix_cache") or "0"))
+        self.clf_mem_fraction = tk.StringVar(value=str(clf.get("mem_fraction") or "0.95"))
+        self.clf_kv_fp8 = tk.BooleanVar(value=bool(clf.get("kv_fp8", False)))
+        self.clf_discovered: list[dict] = []
+        self.clf_model_by_label: dict[str, dict] = {}
+
         self._build_ui()
         self._refresh_profiles()
         self.profile_name.set(self.settings["selected_profile"])
@@ -197,6 +260,8 @@ class LauncherApp:
         self.refresh_devices()
         self.scan_models()
         self.refresh_fim_status()
+        self.refresh_classifier_status()
+        self.scan_classifier_models()
         self._poll()
 
     def _build_ui(self) -> None:
@@ -252,6 +317,48 @@ class LauncherApp:
 
         for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             canvas.bind_all(seq, lambda e: _wheel(e) if self._pointer_over(canvas) else None)
+
+        # --- Classifiers tab, inside a scrollable canvas ---------------------
+        # Same pattern as the Server tab: the classifier pane is tall (status +
+        # backend/model + two backend settings frames), so it scrolls instead of
+        # clipping on smaller displays.
+        clf_outer = ttk.Frame(notebook)
+        notebook.add(clf_outer, text="Classifiers")
+        clf_outer.rowconfigure(0, weight=1)
+        clf_outer.columnconfigure(0, weight=1)
+
+        clf_canvas = tk.Canvas(clf_outer, highlightthickness=0, borderwidth=0)
+        clf_canvas.grid(row=0, column=0, sticky="nsew")
+        clf_vbar = ttk.Scrollbar(clf_outer, orient="vertical", command=clf_canvas.yview)
+        clf_vbar.grid(row=0, column=1, sticky="ns")
+        clf_canvas.configure(yscrollcommand=clf_vbar.set)
+
+        clf_tab = ttk.Frame(clf_canvas, padding=8)
+        clf_tab.columnconfigure(1, weight=1)
+        clf_window = clf_canvas.create_window((0, 0), window=clf_tab, anchor="nw")
+
+        def _sync_clf_scrollregion(_event=None):
+            clf_canvas.configure(scrollregion=clf_canvas.bbox("all"))
+
+        def _stretch_clf_inner(event):
+            clf_canvas.itemconfigure(clf_window, width=event.width)
+
+        clf_tab.bind("<Configure>", _sync_clf_scrollregion)
+        clf_canvas.bind("<Configure>", _stretch_clf_inner)
+
+        def _clf_wheel(event):
+            if getattr(event, "num", None) == 4:
+                delta = -1
+            elif getattr(event, "num", None) == 5:
+                delta = 1
+            else:
+                delta = -1 if event.delta > 0 else 1
+            clf_canvas.yview_scroll(delta, "units")
+
+        for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            clf_canvas.bind_all(seq, lambda e: _clf_wheel(e) if self._pointer_over(clf_canvas) else None)
+
+        self._build_classifier_tab(clf_tab)
 
         fim_tab = ttk.Frame(notebook, padding=8)
         fim_tab.columnconfigure(1, weight=1)
@@ -923,6 +1030,658 @@ class LauncherApp:
         args = self._fim_launch_args()
         self._fim_action(lambda: fim_proxy_restart(*args), "restart", wait_until_ready=True)
 
+    # ------------------------------------------------------------------
+    # Classifier service tab (classifier_core)
+    # ------------------------------------------------------------------
+
+    def _build_classifier_tab(self, parent) -> None:
+        """Start/stop and configure the SystemOne classifier service.
+
+        Three sections: live status + controls, backend/model selection, and
+        engine settings. Everything persists to settings.json under "classifier"
+        (keys defined by classifier_core.default_classifier_settings).
+        """
+        # ---- Section 1: status & controls -------------------------------
+        info = ttk.LabelFrame(parent, text="Classifier Service", padding=8)
+        info.grid(row=0, column=0, columnspan=2, sticky="ew")
+        info.columnconfigure(1, weight=1)
+
+        rows = (
+            ("Status", self.clf_status),
+            ("Endpoint", self.clf_endpoint),
+            ("Loaded model", self.clf_loaded_model),
+            ("Mode / kind", self.clf_mode_kind),
+            ("Vision", self.clf_vision),
+            ("Last test", self.clf_last_test),
+        )
+        for index, (label, variable) in enumerate(rows):
+            ttk.Label(info, text=label).grid(row=index, column=0, sticky="w", pady=2)
+            ttk.Label(info, textvariable=variable, style="Hint.TLabel").grid(
+                row=index, column=1, sticky="w", padx=8, pady=2
+            )
+
+        controls = ttk.Frame(parent)
+        controls.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        ttk.Button(controls, text="Start Classifier", command=self.start_classifier).pack(side="left")
+        ttk.Button(controls, text="Stop Classifier", command=self.stop_classifier).pack(side="left", padx=6)
+        ttk.Button(controls, text="Restart", command=self.restart_classifier).pack(side="left")
+        ttk.Button(controls, text="Refresh", command=self.refresh_classifier_status).pack(side="left", padx=6)
+        ttk.Button(controls, text="Test Probe", command=self.test_classifier).pack(side="left")
+        ttk.Button(controls, text="Sync to OpenChamber", command=self.sync_classifier_to_openchamber).pack(side="left", padx=6)
+
+        # ---- Section 2: backend & model ----------------------------------
+        models = ttk.LabelFrame(parent, text="Backend & Model", padding=8)
+        models.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        models.columnconfigure(1, weight=1)
+
+        ttk.Label(models, text="Backend").grid(row=0, column=0, sticky="w", pady=3)
+        self.clf_backend_combo = ttk.Combobox(
+            models, textvariable=self.clf_backend, values=CLASSIFIER_BACKENDS,
+            state="readonly", width=12,
+        )
+        self.clf_backend_combo.grid(row=0, column=1, sticky="w", pady=3)
+        self.clf_backend_combo.bind(
+            "<<ComboboxSelected>>", lambda _event: self.on_classifier_backend_change()
+        )
+        ttk.Label(models, textvariable=self.clf_backend_hint, style="Hint.TLabel").grid(
+            row=1, column=0, columnspan=4, sticky="w", pady=(0, 4)
+        )
+
+        ttk.Label(models, text="Models folder").grid(row=2, column=0, sticky="w", pady=3)
+        ttk.Entry(models, textvariable=self.clf_model_root).grid(row=2, column=1, sticky="ew", padx=6, pady=3)
+        folder_buttons = ttk.Frame(models)
+        folder_buttons.grid(row=2, column=2, columnspan=2, sticky="ew", pady=3)
+        ttk.Button(folder_buttons, text="Browse", command=self.browse_classifier_model_root).pack(side="left")
+        ttk.Button(folder_buttons, text="Scan Models", command=self.scan_classifier_models).pack(side="left", padx=6)
+
+        ttk.Label(models, text="Discovered").grid(row=3, column=0, sticky="w", pady=3)
+        self.clf_model_combo = ttk.Combobox(models, textvariable=self.clf_selected_model, state="readonly")
+        self.clf_model_combo.grid(row=3, column=1, columnspan=3, sticky="ew", padx=6, pady=3)
+        self.clf_model_combo.bind(
+            "<<ComboboxSelected>>", lambda _event: self.on_classifier_model_selected()
+        )
+        ttk.Label(models, textvariable=self.clf_model_info, style="Hint.TLabel").grid(
+            row=4, column=0, columnspan=4, sticky="w", pady=(0, 4)
+        )
+
+        row = 5
+        row = self._clf_path_row(models, row, "GGUF file", self.clf_gguf_path, self.browse_classifier_gguf)
+        row = self._clf_path_row(models, row, "Config dir", self.clf_config_dir, self.browse_classifier_config_dir)
+        row = self._clf_path_row(models, row, "Vision mmproj", self.clf_mmproj_path, self.browse_classifier_mmproj)
+        vision = ttk.Checkbutton(
+            models, text="Enable Vision (mmproj)",
+            variable=self.clf_enable_vision, command=self._update_classifier_vision,
+        )
+        vision.grid(row=row, column=0, columnspan=4, sticky="w", pady=3)
+        _Tooltip(
+            vision,
+            "Loads the multimodal projector (~0.7-0.9 GiB extra VRAM) so the classifier "
+            "can read images. Requires a vision mmproj file.",
+        )
+
+        # ---- Section 3: settings ----------------------------------------
+        settings = ttk.LabelFrame(parent, text="Settings", padding=8)
+        settings.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        settings.columnconfigure((1, 3, 5, 7), weight=1)
+
+        row = 0
+        self._field(settings, 0, "Host", self.clf_host, row=row)
+        self._field(settings, 2, "Port", self.clf_port, row=row)
+        row += 1
+        stop_main = ttk.Checkbutton(
+            settings, text="Stop main llama-server before starting",
+            variable=self.clf_stop_main_first,
+        )
+        stop_main.grid(row=row, column=0, columnspan=8, sticky="w", pady=2)
+        _Tooltip(
+            stop_main,
+            "Recommended before launching large (27B+) classifier models so the two "
+            "servers do not collide in VRAM. When checked the launcher stops the main "
+            "server first; when unchecked and the model is >= 10 GiB you are asked.",
+        )
+        row += 1
+        stop_close = ttk.Checkbutton(
+            settings, text="Stop classifier when launcher closes",
+            variable=self.clf_stop_on_close,
+        )
+        stop_close.grid(row=row, column=0, columnspan=8, sticky="w", pady=2)
+        row += 1
+
+        # llama.cpp backend frame (settings row 3) — shown for backend "llamacpp".
+        self.clf_llamacpp_frame = ttk.LabelFrame(settings, text="llama.cpp backend", padding=6)
+        self.clf_llamacpp_frame.columnconfigure((1, 3, 5, 7), weight=1)
+        self.clf_llamacpp_frame.grid(row=3, column=0, columnspan=8, sticky="ew", pady=(6, 0))
+        row = 0
+        self._field(self.clf_llamacpp_frame, 0, "Backend port", self.clf_backend_port, row=row)
+        self._field(self.clf_llamacpp_frame, 2, "GPU layers", self.clf_gpu_layers, row=row)
+        row += 1
+        ttk.Label(self.clf_llamacpp_frame, text="startlux-decide").grid(row=row, column=0, sticky="w", pady=3)
+        ttk.Entry(self.clf_llamacpp_frame, textvariable=self.clf_decide_exe).grid(
+            row=row, column=1, columnspan=5, sticky="ew", padx=6, pady=3
+        )
+        ttk.Button(self.clf_llamacpp_frame, text="Browse", command=self.browse_classifier_decide).grid(
+            row=row, column=6, sticky="ew", pady=3
+        )
+        ttk.Button(self.clf_llamacpp_frame, text="Detect", command=self.refresh_classifier_decide).grid(
+            row=row, column=7, sticky="ew", padx=(6, 0), pady=3
+        )
+        row += 1
+        self._field(
+            self.clf_llamacpp_frame, 0, "Context size", self.clf_ctx_size, combo=True,
+            values=("4096", "8192", "16384", "32768"), row=row,
+        )
+        self._field(
+            self.clf_llamacpp_frame, 2, "Flash attention", self.clf_flash_attn, combo=True,
+            values=("auto", "on", "off"), row=row,
+        )
+        row += 1
+        vk_entry = self._field(self.clf_llamacpp_frame, 0, "Vulkan device", self.clf_vk_device, row=row)
+        _Tooltip(
+            vk_entry,
+            "GGML_VK_VISIBLE_DEVICES for the backend llama-server, e.g. 1 to pin a "
+            "second GPU. Leave empty to use the default device.",
+        )
+        self._field(self.clf_llamacpp_frame, 2, "Device (-dev)", self.clf_device, row=row)
+        row += 1
+        self._field(self.clf_llamacpp_frame, 0, "AutoThink gate", self.clf_think_gate, row=row)
+        self._field(self.clf_llamacpp_frame, 2, "Think budget", self.clf_think_budget, row=row)
+        row += 1
+        ttk.Label(self.clf_llamacpp_frame, text="Extra llama-server args").grid(row=row, column=0, sticky="w", pady=3)
+        ttk.Entry(self.clf_llamacpp_frame, textvariable=self.clf_extra_args).grid(
+            row=row, column=1, columnspan=7, sticky="ew", padx=6, pady=3
+        )
+
+        # Prism backend frame (settings row 4) — shown for "prism" and "prism-wsl".
+        self.clf_prism_frame = ttk.LabelFrame(settings, text="Prism backend", padding=6)
+        self.clf_prism_frame.columnconfigure((1, 3, 5, 7), weight=1)
+        self.clf_prism_frame.grid(row=4, column=0, columnspan=8, sticky="ew", pady=(6, 0))
+        row = 0
+        self.clf_wsl_distro_combo = self._field(
+            self.clf_prism_frame, 0, "WSL distro", self.clf_wsl_distro, combo=True,
+            values=("Ubuntu", "Debian"), row=row,
+        )
+        self._field(
+            self.clf_prism_frame, 2, "Precision", self.clf_precision, combo=True,
+            values=("w4a8", "int8", "bf16"), row=row,
+        )
+        row += 1
+        row = self._clf_path_row(
+            self.clf_prism_frame, row, "Prism repo dir", self.clf_prism_dir,
+            self.browse_classifier_prism_dir, entry_columnspan=5, button_column=6,
+        )
+        row = self._clf_path_row(
+            self.clf_prism_frame, row, "Prism venv", self.clf_prism_venv,
+            self.browse_classifier_prism_venv, entry_columnspan=5, button_column=6,
+        )
+        self._field(
+            self.clf_prism_frame, 0, "Max tokens", self.clf_max_tokens, combo=True,
+            values=("2048", "4096", "8192"), row=row,
+        )
+        self._field(
+            self.clf_prism_frame, 2, "Prefix cache", self.clf_prefix_cache, combo=True,
+            values=("0", "4096"), row=row,
+        )
+        row += 1
+        self._field(self.clf_prism_frame, 0, "Memory fraction", self.clf_mem_fraction, row=row)
+        kv = ttk.Checkbutton(self.clf_prism_frame, text="KV cache FP8 (sm_89+)", variable=self.clf_kv_fp8)
+        kv.grid(row=row, column=2, columnspan=6, sticky="w", pady=2)
+        _Tooltip(
+            kv,
+            "FP8 KV cache halves KV VRAM but needs compute capability 8.9+ (Ada / RTX "
+            "40xx). Ampere RTX 30xx (sm_80/86) must leave this OFF or the engine fails "
+            "to start.",
+        )
+
+        save_row = ttk.Frame(settings)
+        save_row.grid(row=5, column=0, columnspan=8, sticky="ew", pady=(10, 0))
+        ttk.Button(save_row, text="Save Settings", command=self.save_classifier_settings).pack(side="left")
+        ttk.Label(save_row, textvariable=self.clf_settings_status, style="Hint.TLabel").pack(side="right", padx=8)
+
+        self._update_classifier_backend()
+        self._update_classifier_vision()
+
+    def _clf_path_row(self, parent, row, label, variable, browse_command, entry_columnspan=2, button_column=3):
+        """Label + entry + Browse row (no Refresh button) used by the classifier tab."""
+        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=3)
+        ttk.Entry(parent, textvariable=variable).grid(
+            row=row, column=1, columnspan=entry_columnspan, sticky="ew", padx=6, pady=3
+        )
+        ttk.Button(parent, text="Browse", command=browse_command).grid(row=row, column=button_column, sticky="ew", pady=3)
+        return row + 1
+
+    def _collect_classifier_config(self) -> dict:
+        """Snapshot the classifier form into a settings dict. UI thread only."""
+        cfg = dict(self.settings.get("classifier") or {})
+        backend = self.clf_backend.get()
+        root = self.clf_model_root.get().strip()
+        cfg.update(
+            {
+                "backend": backend,
+                "model_root": root,
+                "selected_model": self.clf_selected_model.get(),
+                "gguf_path": self.clf_gguf_path.get().strip(),
+                "config_dir": self.clf_config_dir.get().strip(),
+                "mmproj_path": self.clf_mmproj_path.get().strip(),
+                "enable_vision": bool(self.clf_enable_vision.get()),
+                "host": self.clf_host.get().strip(),
+                "port": self.clf_port.get().strip(),
+                "backend_port": self.clf_backend_port.get().strip(),
+                "decide_executable": self.clf_decide_exe.get().strip(),
+                "ctx_size": self.clf_ctx_size.get().strip(),
+                "gpu_layers": self.clf_gpu_layers.get().strip(),
+                "flash_attn": self.clf_flash_attn.get().strip(),
+                "vk_device": self.clf_vk_device.get().strip(),
+                "device": self.clf_device.get().strip(),
+                "think_gate": self.clf_think_gate.get().strip(),
+                "think_budget": self.clf_think_budget.get().strip(),
+                "extra_args": self.clf_extra_args.get().strip(),
+                "wsl_distro": self.clf_wsl_distro.get().strip(),
+                "prism_dir": self.clf_prism_dir.get().strip(),
+                "prism_venv": self.clf_prism_venv.get().strip(),
+                "precision": self.clf_precision.get().strip(),
+                "max_tokens": self.clf_max_tokens.get().strip(),
+                "prefix_cache": self.clf_prefix_cache.get().strip(),
+                "mem_fraction": self.clf_mem_fraction.get().strip(),
+                "kv_fp8": bool(self.clf_kv_fp8.get()),
+                "stop_main_server_first": bool(self.clf_stop_main_first.get()),
+                "stop_on_close": bool(self.clf_stop_on_close.get()),
+            }
+        )
+        if backend == "prism-wsl" and root:
+            cfg["prism_model_root"] = root
+        return cfg
+
+    def save_classifier_settings(self) -> None:
+        self.settings["classifier"] = self._collect_classifier_config()
+        self.store.save(self.settings)
+        self.clf_settings_status.set("saved")
+
+    def _classifier_log(self, message: str) -> None:
+        """Thread-safe log callback handed to classifier_core start/stop helpers."""
+        self.log_queue.put(f"[classifier] {message}")
+
+    def _classifier_action(self, action, label: str) -> None:
+        """Run a classifier lifecycle action off the UI thread; report via Log tab."""
+        self.clf_status.set(f"{label.capitalize()}...")
+
+        def work() -> None:
+            try:
+                message = action()
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                text = str(exc)
+                self.root.after(0, lambda msg=text: messagebox.showerror(f"Classifier {label} failed", msg))
+                self.root.after(0, lambda: self.clf_status.set("Error"))
+                self.root.after(0, self.refresh_classifier_status)
+                return
+            self.root.after(0, lambda: self._append_log(f"[classifier] {message}"))
+            self.root.after(0, self.refresh_classifier_status)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def start_classifier(self) -> None:
+        cfg = self._collect_classifier_config()
+        llama_server = self.server_path.get().strip()
+        errors = validate_classifier_config(cfg, llama_server)
+        if errors:
+            messagebox.showerror("Classifier settings", "\n".join(errors))
+            return
+        if not self._classifier_main_server_guard():
+            return
+        self.save_classifier_settings()
+        self._classifier_action(lambda: classifier_start(cfg, llama_server, self._classifier_log), "start")
+
+    def stop_classifier(self) -> None:
+        cfg = self._collect_classifier_config()
+        self._classifier_action(lambda: classifier_stop(cfg, self._classifier_log), "stop")
+
+    def restart_classifier(self) -> None:
+        cfg = self._collect_classifier_config()
+        llama_server = self.server_path.get().strip()
+        errors = validate_classifier_config(cfg, llama_server)
+        if errors:
+            messagebox.showerror("Classifier settings", "\n".join(errors))
+            return
+        if not self._classifier_main_server_guard():
+            return
+        self.save_classifier_settings()
+        self._classifier_action(lambda: classifier_restart(cfg, llama_server, self._classifier_log), "restart")
+
+    def _classifier_main_server_guard(self) -> bool:
+        """Resolve the main-llama-server VRAM policy before a classifier start.
+
+        Returns False when the user cancels. The checkbox stops the main server
+        unconditionally; a >= 10 GiB classifier model asks even when unchecked.
+        """
+        if not self.server.running:
+            return True
+        if self.clf_stop_main_first.get():
+            self._append_log("[classifier] Stopping the main llama-server first (stop-main-server-first).")
+            self.stop_server()
+            return True
+        size_gib = self._classifier_size_gib()
+        if size_gib >= 10.0:
+            if messagebox.askyesno(
+                "VRAM collision risk",
+                f"The classifier model is about {size_gib:.1f} GiB and the main "
+                "llama-server is still running. Stop the main server first so the two "
+                "do not collide in VRAM?",
+            ):
+                self.stop_server()
+                return True
+            return False
+        return True
+
+    def _classifier_size_gib(self) -> float:
+        model = self.clf_model_by_label.get(self.clf_selected_model.get())
+        if model:
+            try:
+                return float(model.get("size_gib") or 0.0)
+            except (TypeError, ValueError):
+                return 0.0
+        gguf = Path(self.clf_gguf_path.get().strip())
+        if gguf.is_file():
+            try:
+                return gguf.stat().st_size / (1024 ** 3)
+            except OSError:
+                return 0.0
+        return 0.0
+
+    def refresh_classifier_status(self) -> None:
+        cfg = self._collect_classifier_config()  # Tk reads stay on the UI thread
+
+        def work() -> None:
+            try:
+                status = classifier_status(cfg)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                text = str(exc)
+                self.root.after(0, lambda msg=text: self._append_log(f"[classifier] status check failed: {msg}"))
+                return
+            self.root.after(0, lambda: self._apply_classifier_status(status))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_classifier_status(self, status: dict) -> None:
+        state = str(status.get("state") or "stopped")
+        managed = bool(status.get("managed"))
+        if state == "running":
+            self.clf_status.set("Running" if managed else "External")
+        elif state == "starting":
+            self.clf_status.set("Starting")
+        else:
+            self.clf_status.set("Stopped")
+        self.clf_endpoint.set(str(status.get("endpoint") or "-"))
+        self.clf_loaded_model.set(str(status.get("model") or "-"))
+        kind = str(status.get("kind") or "")
+        self.clf_mode_kind.set(kind or "-")
+        self._update_classifier_vision()
+
+    def _update_classifier_vision(self) -> None:
+        if self.clf_enable_vision.get() and self.clf_mmproj_path.get().strip():
+            self.clf_vision.set("Enabled")
+        else:
+            self.clf_vision.set("Text-only")
+
+    def test_classifier(self) -> None:
+        cfg = self._collect_classifier_config()
+        errors = validate_classifier_config(cfg, self.server_path.get().strip())
+        if errors:
+            messagebox.showerror("Classifier settings", "\n".join(errors))
+            return
+        self.clf_last_test.set("running probe...")
+
+        def work() -> None:
+            try:
+                result = classifier_test_probe(cfg, timeout=15.0)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                text = str(exc)
+                self.root.after(0, lambda msg=text: self._classifier_probe_failed(msg))
+                return
+            self.root.after(0, lambda: self._apply_classifier_probe(result))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_classifier_probe(self, result: dict) -> None:
+        latency = result.get("latency_ms")
+        model = str(result.get("model") or "")
+        answers = result.get("answers") or {}
+        parts = []
+        for question, answer in answers.items():
+            if isinstance(answer, dict):
+                probabilities = answer.get("probabilities") or {}
+                if isinstance(probabilities, dict) and probabilities:
+                    top_token, top_prob = max(probabilities.items(), key=lambda item: float(item[1]))
+                    parts.append(f"{question}={top_token} ({float(top_prob) * 100:.0f}%)")
+                else:
+                    parts.append(f"{question}={answer.get('answer', answer)}")
+            else:
+                parts.append(f"{question}={answer}")
+        summary = f"{latency} ms"
+        if model:
+            summary += f" | {model}"
+        if parts:
+            summary += " | " + ", ".join(parts)
+        self.clf_last_test.set(summary)
+        self._append_log(f"[classifier] probe: {summary}")
+
+    def _classifier_probe_failed(self, text: str) -> None:
+        self.clf_last_test.set("failed")
+        self._append_log(f"[classifier] probe failed: {text}")
+
+    def sync_classifier_to_openchamber(self) -> None:
+        cfg = self._collect_classifier_config()
+        url = classifier_endpoint_url(cfg)
+        model = self.clf_selected_model.get().strip()
+        if not model:
+            loaded = self.clf_loaded_model.get().strip()
+            model = loaded if loaded and loaded != "-" else "systemone"
+
+        def work() -> None:
+            try:
+                paths = sync_openchamber_classifier(url, model)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                text = str(exc)
+                self.root.after(0, lambda msg=text: messagebox.showerror("OpenChamber sync failed", msg))
+                return
+            self.root.after(0, lambda: self._apply_openchamber_sync(paths, url, model))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_openchamber_sync(self, paths: list[Path], url: str, model: str) -> None:
+        names = ", ".join(p.name for p in paths)
+        self.clf_settings_status.set("synced")
+        self._append_log(f"[classifier] synced OpenChamber classifier endpoint {url} (model {model}) -> {names}")
+        messagebox.showinfo(
+            "Sync to OpenChamber",
+            f"Classifier endpoint published for OpenChamber:\n{url}\n\nUpdated: {names}",
+        )
+        self.refresh_classifier_status()
+
+    def scan_classifier_models(self) -> None:
+        """Discover classifier models off the UI thread (WSL scans can be slow)."""
+        backend = self.clf_backend.get()
+        folder = self.clf_model_root.get().strip()
+        if backend == "prism-wsl":
+            distro = self.clf_wsl_distro.get().strip() or "Ubuntu"
+            wsl_root = folder or str((self.settings.get("classifier") or {}).get("prism_model_root") or "~/models")
+            source = f"WSL {distro}:{wsl_root}"
+
+            def work() -> None:
+                try:
+                    models = discover_wsl_classifier_models(distro, wsl_root)
+                except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                    text = str(exc)
+                    self.root.after(0, lambda msg=text: self._classifier_scan_failed(msg, source))
+                    return
+                self.root.after(0, lambda: self._apply_classifier_scan(models, source))
+
+            threading.Thread(target=work, daemon=True).start()
+            return
+
+        roots = [folder] if folder else [str(default_model_root())]
+        source = folder or str(default_model_root())
+
+        def work() -> None:
+            try:
+                models = discover_classifier_models(roots)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                text = str(exc)
+                self.root.after(0, lambda msg=text: self._classifier_scan_failed(msg, source))
+                return
+            self.root.after(0, lambda: self._apply_classifier_scan(models, source))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _classifier_scan_failed(self, text: str, source: str) -> None:
+        self._append_log(f"[classifier] scan failed ({source}): {text}")
+
+    def _apply_classifier_scan(self, models: list[dict], source: str) -> None:
+        self.clf_discovered = [m for m in models if isinstance(m, dict) and m.get("label")]
+        self.clf_model_by_label = {m["label"]: m for m in self.clf_discovered}
+        labels = [m["label"] for m in self.clf_discovered]
+        self.clf_model_combo["values"] = labels
+        self._append_log(f"[classifier] scan ({source}): {len(labels)} classifier model(s) found")
+        current = self.clf_selected_model.get()
+        if current in self.clf_model_by_label:
+            self._apply_classifier_model(current, save=False)
+        elif labels:
+            self.clf_model_info.set(f"{len(labels)} models found - pick one to load its paths.")
+        else:
+            self.clf_model_info.set("No classifier models found.")
+
+    def on_classifier_model_selected(self, _event=None) -> None:
+        self._apply_classifier_model(self.clf_selected_model.get(), save=True)
+
+    def _apply_classifier_model(self, label: str, save: bool) -> None:
+        model = self.clf_model_by_label.get(label)
+        if not model:
+            return
+        self.clf_gguf_path.set(str(model.get("gguf_path") or ""))
+        self.clf_config_dir.set(str(model.get("config_dir") or ""))
+        mmproj = str(model.get("mmproj_path") or "")
+        self.clf_mmproj_path.set(mmproj)
+        kind = str(model.get("kind") or "unknown")
+        try:
+            size_gib = float(model.get("size_gib") or 0.0)
+        except (TypeError, ValueError):
+            size_gib = 0.0
+        vision = "available" if mmproj else "none"
+        self.clf_model_info.set(f"Kind: {kind} | Size: {size_gib:.2f} GiB | Vision mmproj: {vision}")
+        self.clf_enable_vision.set(bool(mmproj))
+        self._update_classifier_vision()
+        if save:
+            self.save_classifier_settings()
+            self._append_log(f"[classifier] selected classifier model: {label}")
+            self.refresh_classifier_status()
+
+    def on_classifier_backend_change(self) -> None:
+        self._update_classifier_backend()
+        self.save_classifier_settings()
+
+    def _update_classifier_backend(self) -> None:
+        backend = self.clf_backend.get()
+        if backend == "llamacpp":
+            self.clf_llamacpp_frame.grid(row=3, column=0, columnspan=8, sticky="ew", pady=(6, 0))
+            self.clf_prism_frame.grid_remove()
+        else:
+            self.clf_prism_frame.grid(row=4, column=0, columnspan=8, sticky="ew", pady=(6, 0))
+            self.clf_llamacpp_frame.grid_remove()
+        self.clf_wsl_distro_combo.configure(state="readonly" if backend == "prism-wsl" else "disabled")
+        self._update_classifier_backend_hint()
+
+    def _update_classifier_backend_hint(self) -> None:
+        backend = self.clf_backend.get()
+        port = self.clf_port.get().strip() or "?"
+        if backend == "llamacpp":
+            backend_port = self.clf_backend_port.get().strip() or "8093"
+            self.clf_backend_hint.set(
+                f"llama.cpp: llama-server binds backend port {backend_port}; "
+                f"startlux-decide gates the public endpoint on port {port}."
+            )
+        elif backend == "prism":
+            self.clf_backend_hint.set(f"Prism serves the classifier endpoint directly on port {port}.")
+        else:
+            self.clf_backend_hint.set(f"Prism (WSL) serves the classifier endpoint directly on port {port}.")
+
+    def refresh_classifier_decide(self) -> None:
+        found = find_decide_executable(self.clf_decide_exe.get().strip())
+        if found:
+            self.clf_decide_exe.set(found)
+            self.save_classifier_settings()
+            self._append_log(f"[classifier] startlux-decide detected: {found}")
+        else:
+            self._append_log("[classifier] startlux-decide not found; set its path with Browse.")
+
+    def browse_classifier_gguf(self) -> None:
+        current = Path(self.clf_gguf_path.get() or self.clf_model_root.get() or default_model_root()).expanduser()
+        path = filedialog.askopenfilename(
+            initialdir=str(current.parent if current.parent.is_dir() else Path.home()),
+            filetypes=[("GGUF models", "*.gguf"), ("All files", ALL_FILES_PATTERN)],
+        )
+        if path:
+            self.clf_gguf_path.set(path)
+            self.save_classifier_settings()
+
+    def browse_classifier_mmproj(self) -> None:
+        current = Path(self.clf_mmproj_path.get() or self.clf_model_root.get() or default_model_root()).expanduser()
+        path = filedialog.askopenfilename(
+            initialdir=str(current.parent if current.parent.is_dir() else Path.home()),
+            filetypes=[("GGUF models", "*.gguf"), ("All files", ALL_FILES_PATTERN)],
+        )
+        if path:
+            self.clf_mmproj_path.set(path)
+            self._update_classifier_vision()
+            self.save_classifier_settings()
+
+    def browse_classifier_config_dir(self) -> None:
+        current = Path(self.clf_config_dir.get() or self.clf_model_root.get() or default_model_root()).expanduser()
+        path = filedialog.askdirectory(initialdir=str(current if current.is_dir() else Path.home()))
+        if path:
+            self.clf_config_dir.set(path)
+            self.save_classifier_settings()
+
+    def browse_classifier_model_root(self) -> None:
+        current = Path(self.clf_model_root.get() or default_model_root()).expanduser()
+        path = filedialog.askdirectory(initialdir=str(current if current.is_dir() else Path.home()))
+        if path:
+            self.clf_model_root.set(path)
+            self.save_classifier_settings()
+            self.scan_classifier_models()
+
+    def browse_classifier_decide(self) -> None:
+        current = Path(self.clf_decide_exe.get() or self.clf_model_root.get() or default_model_root()).expanduser()
+        path = filedialog.askopenfilename(
+            initialdir=str(current.parent if current.parent.is_dir() else Path.home()),
+            filetypes=[("Executable", "*.exe" if IS_WINDOWS else "*"), ("All files", ALL_FILES_PATTERN)],
+        )
+        if path:
+            self.clf_decide_exe.set(path)
+            self.save_classifier_settings()
+
+    def browse_classifier_prism_dir(self) -> None:
+        current = Path(self.clf_prism_dir.get() or "~").expanduser()
+        path = filedialog.askdirectory(initialdir=str(current if current.is_dir() else Path.home()))
+        if path:
+            self.clf_prism_dir.set(path)
+            self.save_classifier_settings()
+
+    def browse_classifier_prism_venv(self) -> None:
+        current = Path(self.clf_prism_venv.get() or "~").expanduser()
+        path = filedialog.askdirectory(initialdir=str(current if current.is_dir() else Path.home()))
+        if path:
+            self.clf_prism_venv.set(path)
+            self.save_classifier_settings()
+
+    def _classifier_stop_on_close(self) -> None:
+        """Best-effort classifier stop at shutdown (classifier_stop has own timeouts)."""
+        cfg = self._collect_classifier_config()
+        try:
+            message = classifier_stop(cfg)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            text = str(exc)
+            self._append_log(f"[classifier] stop-on-close failed: {text}")
+            return
+        self._append_log(f"[classifier] {message}")
+
     def _path_row(self, parent, row, label, variable, browse_command, refresh_command, group=None):
         label_widget = ttk.Label(parent, text=label)
         label_widget.grid(row=row, column=0, sticky="w", pady=3)
@@ -1512,5 +2271,8 @@ class LauncherApp:
 
     def close(self) -> None:
         self.save_profile()
+        self.save_classifier_settings()
+        if self.clf_stop_on_close.get():
+            self._classifier_stop_on_close()
         self.stop_server()
         self.root.destroy()
