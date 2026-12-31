@@ -24,11 +24,13 @@ from classifier_core import (
     validate_classifier_config,
 )
 from launcher_core import (
+    ACT_TYPES,
     CACHE_TYPES,
     DEFAULT_DOWNLOAD_ROOT,
     DEFAULT_PROFILE,
     FIM_PROXY_CONFIG,
     IS_WINDOWS,
+    PROMPT_HINTS_VALUES,
     ROUTER_LOADED_STATUSES,
     ManagedServer,
     SettingsStore,
@@ -147,6 +149,9 @@ class LauncherApp:
         self.threads = tk.StringVar()
         self.cache_type_k = tk.StringVar()
         self.cache_type_v = tk.StringVar()
+        self.act_type = tk.StringVar()
+        self.moe_cache_host_mib = tk.StringVar()
+        self.prompt_hints = tk.StringVar()
         self.batch_size = tk.StringVar()
         self.ubatch_size = tk.StringVar()
         self.n_cpu_moe = tk.StringVar()
@@ -472,6 +477,51 @@ class LauncherApp:
         )
         ttk.Checkbutton(fields, text="No mmap", variable=self.no_mmap).grid(
             row=4, column=6, columnspan=2, sticky="w", padx=(0, 12), pady=2
+        )
+        self._field(
+            fields,
+            0,
+            "Act type",
+            self.act_type,
+            combo=True,
+            values=("",) + ACT_TYPES,
+            row=5,
+            tooltip=(
+                "--act-type: activation data type (f32 or bf16). Blank leaves "
+                "llama-server's default (f32) and stays compatible with older builds. "
+                "bf16 is used only where both the model (e.g. llama, qwen35/3.8, "
+                "qwen4) and GPU support it; can speed up dense prefill on BF16-capable "
+                "GPUs (e.g. R9700), but may slightly slow MoE decode. Needs llama.cpp "
+                "from late Dec 2026 or later."
+            ),
+        )
+        self._field(
+            fields,
+            2,
+            "MoE host MiB",
+            self.moe_cache_host_mib,
+            row=5,
+            tooltip=(
+                "--moe-cache-host-mib: host RAM tier in MiB between the GPU MoE cache "
+                "and model files on disk (blank or 0 = disabled). Useful when running "
+                "MoE models larger than VRAM. Needs llama.cpp from late Dec 2026 or "
+                "later; leave blank on older builds."
+            ),
+        )
+        self._field(
+            fields,
+            4,
+            "Prompt hints",
+            self.prompt_hints,
+            combo=True,
+            values=("",) + PROMPT_HINTS_VALUES,
+            row=5,
+            tooltip=(
+                "--prompt-hints: control whether llama-server injects tool-choice "
+                "hints into chat prompts (on or off). Blank leaves the server default "
+                "and stays compatible with older builds. Needs llama.cpp from late "
+                "Dec 2026 or later."
+            ),
         )
 
         row += 1
@@ -1700,7 +1750,7 @@ class LauncherApp:
     def _track(group, widget, enabled_state="normal"):
         group.append((widget, enabled_state))
 
-    def _field(self, parent, column, label, variable, combo=False, values=(), row=0, group=None):
+    def _field(self, parent, column, label, variable, combo=False, values=(), row=0, group=None, tooltip=""):
         label_widget = ttk.Label(parent, text=label)
         label_widget.grid(row=row, column=column, sticky="w", padx=(0, 4), pady=2)
         widget = (
@@ -1709,6 +1759,9 @@ class LauncherApp:
             else ttk.Entry(parent, textvariable=variable, width=12)
         )
         widget.grid(row=row, column=column + 1, sticky="ew", padx=(0, 12), pady=2)
+        if tooltip:
+            _Tooltip(label_widget, tooltip)
+            _Tooltip(widget, tooltip)
         if group is not None:
             self._track(group, label_widget)
             self._track(group, widget, "readonly" if combo else "normal")
@@ -1744,6 +1797,9 @@ class LauncherApp:
             "threads": self.threads.get(),
             "cache_type_k": self.cache_type_k.get(),
             "cache_type_v": self.cache_type_v.get(),
+            "act_type": self.act_type.get(),
+            "moe_cache_host_mib": self.moe_cache_host_mib.get(),
+            "prompt_hints": self.prompt_hints.get(),
             "batch_size": self.batch_size.get(),
             "ubatch_size": self.ubatch_size.get(),
             "n_cpu_moe": self.n_cpu_moe.get(),
@@ -1775,6 +1831,9 @@ class LauncherApp:
         self.threads.set(str(profile.get("threads", "")))
         self.cache_type_k.set(str(profile.get("cache_type_k", "")))
         self.cache_type_v.set(str(profile.get("cache_type_v", "")))
+        self.act_type.set(str(profile.get("act_type", "")))
+        self.moe_cache_host_mib.set(str(profile.get("moe_cache_host_mib", "")))
+        self.prompt_hints.set(str(profile.get("prompt_hints", "")))
         self.batch_size.set(str(profile.get("batch_size", "")))
         self.ubatch_size.set(str(profile.get("ubatch_size", "")))
         self.n_cpu_moe.set(str(profile.get("n_cpu_moe", "")))

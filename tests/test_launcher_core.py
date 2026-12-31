@@ -440,6 +440,47 @@ Available devices:
                     errors = validate_profile({**base, "models_memory_margin": bad})
                     self.assertTrue(any("memory margin" in e.lower() for e in errors), errors)
 
+    def test_late_dec_2026_flags_emitted_only_when_set(self):
+        base = {**DEFAULT_PROFILE, "model": r"C:\models\m.gguf"}
+        default_cmd = build_server_command("srv", base)
+        for flag in ("--act-type", "--moe-cache-host-mib", "--prompt-hints"):
+            self.assertNotIn(flag, default_cmd)
+
+        # 0 for --moe-cache-host-mib means disabled, so omit for older builds.
+        zero_moe = build_server_command("srv", {**base, "moe_cache_host_mib": "0"})
+        self.assertNotIn("--moe-cache-host-mib", zero_moe)
+
+        full = build_server_command(
+            "srv",
+            {
+                **base,
+                "act_type": "BF16",
+                "moe_cache_host_mib": " 8192 ",
+                "prompt_hints": "OFF",
+            },
+        )
+        self.assertEqual(["--act-type", "bf16"], full[full.index("--act-type"):full.index("--act-type") + 2])
+        self.assertEqual(
+            ["--moe-cache-host-mib", "8192"],
+            full[full.index("--moe-cache-host-mib"):full.index("--moe-cache-host-mib") + 2],
+        )
+        self.assertEqual(
+            ["--prompt-hints", "off"],
+            full[full.index("--prompt-hints"):full.index("--prompt-hints") + 2],
+        )
+
+    def test_validation_rejects_bad_late_dec_2026_flags(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = {**DEFAULT_PROFILE, "mode": "router", "models_dir": temp}
+            self.assertEqual(
+                [],
+                validate_profile({**base, "act_type": "bf16", "moe_cache_host_mib": "4096", "prompt_hints": "on"}),
+            )
+            errors = validate_profile({**base, "act_type": "fp8", "moe_cache_host_mib": "-5", "prompt_hints": "maybe"})
+            self.assertTrue(any("activation type" in e.lower() for e in errors), errors)
+            self.assertTrue(any("moe host cache" in e.lower() for e in errors), errors)
+            self.assertTrue(any("prompt hints" in e.lower() for e in errors), errors)
+
     def test_validation_rejects_missing_model_and_invalid_port(self):
         profile = dict(DEFAULT_PROFILE)
         profile["model"] = ""

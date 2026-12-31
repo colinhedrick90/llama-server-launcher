@@ -40,6 +40,12 @@ DEFAULT_PROFILE = {
     "threads": "",
     "cache_type_k": "",
     "cache_type_v": "",
+    # Newer llama.cpp (late Dec 2026): activation dtype (blank = default f32),
+    # host RAM tier for MoE cache in MiB (blank/0 = off), and chat tool-choice
+    # prompt hints (blank = server default). Omitted when blank/0 for older builds.
+    "act_type": "",
+    "moe_cache_host_mib": "",
+    "prompt_hints": "",
     "batch_size": "",
     "ubatch_size": "",
     "n_cpu_moe": "",
@@ -55,6 +61,10 @@ DEFAULT_PROFILE = {
 
 # Valid KV cache quantization types accepted by --cache-type-k / --cache-type-v.
 CACHE_TYPES = ("f32", "f16", "bf16", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl")
+# Valid activation data types accepted by --act-type (llama.cpp late Dec 2026+).
+ACT_TYPES = ("f32", "bf16")
+# Valid values accepted by --prompt-hints (llama.cpp late Dec 2026+).
+PROMPT_HINTS_VALUES = ("on", "off")
 
 
 @dataclass(frozen=True)
@@ -451,6 +461,19 @@ def validate_profile(profile: dict) -> list[str]:
         value = str(profile.get(key, "")).strip()
         if value and value not in CACHE_TYPES:
             errors.append(f"{label} must be blank or one of: {', '.join(CACHE_TYPES)}.")
+    act_type = str(profile.get("act_type", "")).strip().lower()
+    if act_type and act_type not in ACT_TYPES:
+        errors.append(f"Activation type must be blank or one of: {', '.join(ACT_TYPES)}.")
+    moe_cache_host = str(profile.get("moe_cache_host_mib", "")).strip()
+    if moe_cache_host:
+        try:
+            if int(moe_cache_host) < 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            errors.append("MoE host cache must be blank or a whole number of MiB (0 or more).")
+    prompt_hints = str(profile.get("prompt_hints", "")).strip().lower()
+    if prompt_hints and prompt_hints not in PROMPT_HINTS_VALUES:
+        errors.append(f"Prompt hints must be blank or one of: {', '.join(PROMPT_HINTS_VALUES)}.")
     sleep_idle_seconds = str(profile.get("sleep_idle_seconds", "")).strip()
     if sleep_idle_seconds:
         try:
@@ -525,6 +548,17 @@ def build_server_command(server_path: str, profile: dict) -> list[str]:
         value = str(profile.get(key, "")).strip()
         if value:
             command.extend([flag, value])
+    # Newer llama.cpp only (late Dec 2026). Blank / 0 are omitted so older
+    # builds without these flags keep starting and router presets are preserved.
+    act_type = str(profile.get("act_type", "")).strip().lower()
+    if act_type:
+        command.extend(["--act-type", act_type])
+    moe_cache_host = str(profile.get("moe_cache_host_mib", "")).strip()
+    if moe_cache_host and moe_cache_host != "0":
+        command.extend(["--moe-cache-host-mib", moe_cache_host])
+    prompt_hints = str(profile.get("prompt_hints", "")).strip().lower()
+    if prompt_hints:
+        command.extend(["--prompt-hints", prompt_hints])
     for flag, key in (("--batch-size", "batch_size"), ("--ubatch-size", "ubatch_size")):
         value = str(profile.get(key, "")).strip()
         if value:
